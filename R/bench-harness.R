@@ -103,7 +103,12 @@ get_pkgversions <- function(pkgs = c("lidR", "lasR", "fs", "jsonlite")) {
     r        = as.character(getRversion()),
     packages = pkg_versions,
     pdal     = get_cli_version("pdal", "--version"),
-    lastools = get_cli_version("las2las64", "-version")
+    lastools = get_cli_version("las2las64", "-version"),
+    # Which library folder lasR actually loaded from -- lets a saved
+    # result be traced back to which local build produced it (e.g. when
+    # comparing snapshots from R/compare-lasr-build.R). NA if lasR isn't
+    # installed/loadable at all.
+    lasr_libpath = tryCatch(dirname(find.package("lasR")), error = function(e) NA_character_)
   )
 }
 

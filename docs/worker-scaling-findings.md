@@ -247,6 +247,218 @@ results are for — next actionable step is one more sweep run to get
 that live reading and close out the "settled" status with direct
 during-run evidence, not just idle-state inference.
 
+**2026-08-21, correction: the commit-limit theory doesn't hold up —
+desktop heap exhaustion fits the evidence much better.** A fourth PC026
+run came back *worse* than every previous one — 64 workers completed
+only 1/100 (down from 26/100), 48 workers only 6/100 (down from 26/100),
+32 workers 70/100 (down from 87-96/100) — and this time
+`free_commit_gb_before`/`_after` were captured live: 256.37GB →
+256.39GB at 64 workers, barely moving, *while 99 of 100 files failed*.
+If system-wide commit exhaustion were the actual cause, that number
+should have collapsed during the run; it didn't. Several failures also
+now happen at the very first step of a worker's life — loading
+`lasR.dll`/`rlas.dll` for the first time in a brand-new R process —
+before any point-cloud data is even touched. And the failure rate
+getting *worse* run over run in the same session points at something
+accumulating/fragmenting over time, not a fixed ceiling being hit the
+same way each time.
+
+None of that fits "pagefile too small." It fits a different, better-
+known Windows problem: **desktop heap exhaustion**. Desktop heap is a
+tiny, separate quota (KB-scale) allocated per window station/desktop,
+completely decoupled from RAM/pagefile — and Windows frequently reports
+desktop-heap exhaustion using the *same generic* "Die Auslagerungsdatei
+ist zu klein" message when a process fails to load a DLL, which is
+misleading (this is a documented, known-confusing Windows behavior, not
+speculation). It's a classic failure mode specifically when spawning
+many child processes rapidly — exactly what `mirai` does, launching
+32-64 separate R.exe processes — and heap fragmentation from repeated
+spawn/exit cycles within one session would explain the run-over-run
+degradation.
+
+Checked PC026's desktop heap config (read-only registry query, no admin
+needed):
+
+```
+SharedSection=1024,20480,768
+```
+
+These are Windows' stock defaults (identical to an unrelated test
+machine) — nobody has ever tuned this on PC026. That means whatever
+window station mirai's worker processes land on has either a 20MB
+(interactive) or a mere 768KB (non-interactive) heap shared across all
+processes on it. Split across 32-64 R processes each loading GDAL/PROJ/
+sf/lasR/rlas natively, that's a very plausible bottleneck.
+
+**2026-08-21, decisive test run: `workers = 1` completes 100/100, zero
+failures.** Ran the full 100-file corpus fully sequentially (outside the
+regular sweep — `sweep_workers(1, in_laz)` called directly, logged to
+`logs/workers_raw-to-processed/PC026/w1/`). Result: `files_processed:
+100, files_failed: 0` — every single file succeeded, no
+`std::bad_alloc`, no DLL-load errors, nothing. Took ~3 hours
+(10786s total, mean 107.8s/file, range 0.7-196s).
+
+This settles the "is it concurrency" question completely: the exact
+same corpus that failed 74-99% of the time at 48-64 workers, and even
+4-13% of the time at 32 workers, fails **0%** of the time with zero
+concurrency. It's not a corrupt file, not a corpus problem, not a bug
+triggered by specific inputs — it is purely a function of how many R
+worker processes run at once. It doesn't by itself distinguish
+commit-limit vs. desktop-heap (both predict "no concurrency → no
+failure"), but combined with the earlier evidence — `free_commit_gb`
+barely moving while 99% of files failed, failures happening at DLL-load
+time, and `SharedSection` sitting at untouched stock defaults — desktop
+heap remains the better-fitting explanation of the two.
+
+It also retroactively confirms something flagged back in the original
+full-queue sweep: PC026's "fast" per-file times at 75%/100% workers
+were never real throughput — they were an artifact of most files never
+finishing. True sequential throughput is ~108s/file; a production
+pipeline needs *some* concurrency to be worth running on a 64-core
+machine at all, which is exactly why "just run sequentially" isn't a
+real fix, only a diagnostic control.
+
+**2026-08-21, decisive: live monitoring during an actual run confirms
+commit-limit exhaustion directly — the desktop-heap detour above was
+built on the same measurement blind spot flagged next, and turned out
+to be wrong.** The `free_ram_gb`/`free_commit_gb_before`/`_after`
+snapshots used throughout this investigation are taken right before a
+worker count starts and right after `raw_to_processed()` *returns* —
+but that call is synchronous, so by the time it returns every worker
+process has already exited, releasing whatever it held. The snapshot
+can only ever see idle-adjacent bookend values, never the actual trough
+during concurrent processing — a gap that was pointed out directly
+(credit: user) rather than found by the investigation itself.
+
+Fix: `diagnostics/live_resource_monitor.ps1`, a standalone poller run
+in a separate window throughout a sweep, logging RAM/commit/pagefile/
+CPU/network/disk/R-process handle+memory every 5s
+(`logs/live-monitor/{nodename}/`). First real run, correlated against
+`r_process_count`:
+
+| time | r_process_count | free_ram_gb | free_commit_gb |
+|---|---|---|---|
+| idle, before sweep | 0 | ~237 | ~254-264 |
+| 32 workers start | 32 | 230 → 223 | 119.66 → **0.88** (within 7s) |
+| 32-worker phase (whole 8 min) | 32 | 175-225 | **0.01-10** throughout |
+| between phases | 0 | 237 | 275.75 (fully recovered) |
+| 48 workers start | 48 | 227 | **0.03** |
+| 48-worker phase | 47-48 | 225-227 | **0.03-0.14** throughout |
+| between phases | 0 | 237 | 275.77 (fully recovered) |
+| 64 workers start | 64 | 225 | 4.05 → 0.06 → **0.01** |
+
+Free RAM never drops much (worst point ~170GB of 256GB free — stays
+genuinely healthy). Free **commit** collapses to near-zero within
+seconds of any worker phase starting, stays there for the entire phase,
+and fully recovers between phases every time. This is a direct,
+during-run observation, not an inference — it settles the commit-limit
+question the earlier before/after data structurally couldn't answer.
+
+Extra corroborating evidence from the same run: at the exact moment
+commit hit 0.88GB (13:01:07), `Get-CimInstance` itself failed —
+`"Für diesen Vorgang sind nicht genügend Speicherressourcen verfügbar"`
+(`ERROR_OUTOFMEMORY`) followed by the WMI provider reporting
+`WBEM_E_SHUTTING_DOWN`. Windows' own core WMI service couldn't get
+memory either, at the same instant — this is a genuine system-wide
+commit crisis, not something isolated to R worker processes. CPU load
+also stayed surprisingly low throughout every worker phase (mostly
+single digits to twenties, on 64 cores with 32-64 processes
+"running") — consistent with processes stalling on failed
+memory-commit attempts rather than doing actual computation.
+
+**Correction to the practical implication above:** growing PC026's
+pagefile is very likely the right fix after all. Desktop heap isn't
+ruled out as a *contributing* factor, but it's no longer the leading
+explanation — commit exhaustion is now directly observed, not inferred
+from a proxy. The `SharedSection` finding stays as a secondary thing
+worth checking, but the primary ask to IT should be the pagefile.
+
+**2026-08-21, independent confirmation: Windows' own Resource Exhaustion
+Detector logged the identical condition, unprompted.** Checked
+`Microsoft-Windows-Resource-Exhaustion-Detector/Operational` (a built-in
+Windows diagnostic, not anything from this repo) for the same run —
+`diagnostics/check_event_log.ps1`. Found 18 Event ID 1003 warnings, all
+reading (German original): *"Die Windows-Ressourcenauslastungserkennung
+hat eine Benachrichtigung mit der Information empfangen, dass der
+virtuelle Speicher des Computers unzureichend ist"* — "Windows Resource
+Exhaustion Detection received a notification that the computer's
+**virtual memory** is insufficient." Note it names virtual memory
+(commit), not physical RAM — matching the finding precisely, not just a
+generic low-memory complaint. Timestamps land exactly inside the three
+failing phases and nowhere else:
+
+- 13:03:25–13:05:26 → during the 32-worker phase
+- 13:10:54–13:11:44 → during the 48-worker phase
+- 13:15:09–13:15:48 → during the 64-worker phase
+
+Zero warnings during idle periods, corpus staging, or the sequential
+control run. This is Windows' own dedicated resource-exhaustion
+subsystem independently corroborating the live-monitoring data, not a
+second interpretation of the same numbers — different data source
+entirely, same conclusion. Between the live commit-collapse
+correlation, the WMI failure at the exact crash moment, and this,
+commit-limit exhaustion is about as confirmed as it can get without
+literally being IT staff with server-side tooling. The pagefile
+recommendation can go to IT with confidence.
+
+**2026-08-24/25, pagefile grown on PC026: workers=32 now reliably
+100/100; 48/64 improved but still unreliable and noisy.** IT grew
+PC026's pagefile per the recommendation above (`free_commit_gb` at idle
+went from ~254-264GB pre-fix to ~364-366GB after). Two full sweeps run
+since:
+
+| workers | best pre-fix result | 2026-08-24 (post-fix) | 2026-08-25 (post-fix) |
+|---|---|---|---|
+| 32 (50%) | 87-96/100, never a clean 100 | **100/100** | **100/100** |
+| 48 (75%) | 6-26/100 | 59/100 | 85/100 |
+| 64 (100%) | 1-28/100 | 50/100 | 13/100 |
+
+workers=32 is now confirmed reliable across two independent post-fix
+runs — the first worker count on PC026 ever to hit 100/100 more than
+once. 48 and 64 clearly improved on average but stayed noisy in the
+same way documented above (compare 48 going 59→85 while 64 went
+50→**13** in the very next sweep, same session) — the pagefile was a
+real, large contributing factor, but it doesn't fully eliminate
+high-concurrency instability on this machine. **Practical takeaway:
+use workers=32 on PC026** — it's the only worker count validated
+reliable both before and after the fix; 48/64 remain a gamble.
+
+**2026-08-25, unrelated bug found and fixed: `sweep_workers()`'s fixed
+`log_dir` accumulated stale logs across sessions, breaking
+`raw_to_processed()` outright.** Between the runs above, a sweep
+started erroring instantly (~5s, before any file was dispatched) with
+`"Anzahl der Spalten der Argumente unterschiedlich"` ("numbers of
+columns of arguments do not match") from a bare `rbind()`. Ruled out
+resource exhaustion first — reproduced identically on a fresh reboot
+with 245GB free RAM / 366GB free commit, i.e. plenty of headroom — and
+ruled out a bad input file — `workers=1` against a fresh, empty
+`log_dir` completed 100/100 with zero failures. A full traceback
+(`options(error = traceback)`) then pinned it exactly:
+
+```
+9: do.call(rbind, entries)
+8: read_log_entries(dir_logfiles)
+7: raw_to_processed(files, out_dir = out_dir, log_dir = log_dir, ...)
+```
+
+`raw_to_processed()` reads *every* `processing_log_*.json` already
+sitting in `log_dir` and `rbind`s them together internally — but
+`sweep_workers()` pointed `log_dir` at the same bare `w{workers}/` path
+on every run, going back to 2026-08-20. Old logs from different
+sessions (and possibly different `managelidar`/logging-format versions)
+piled up there, and once their entry schemas drifted apart, the
+internal `rbind` broke — before a single file that session was even
+touched. This is a bug in this repo's benchmark script, not in
+`managelidar` or PC026 itself.
+
+Fix: `benchmarks/workers_raw-to-processed.R`'s `sweep_workers()` now
+timestamps `log_dir` per run (`w{workers}/{YYYYMMDD_HHMMSS}/`), so a
+fresh directory is used every time. The old accumulated logs were moved
+to `logs/workers_raw-to-processed/PC026/archive_pre-2026-08-25/` rather
+than deleted (their timestamps are cited earlier in this document). The
+2026-08-25 sweep in the table above is the first one run against the
+fixed script.
+
 ## Gotchas hit while benchmarking
 
 1. **mirai workers load the *installed* package, not any `devtools::load_all()`

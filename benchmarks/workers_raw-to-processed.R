@@ -1,22 +1,17 @@
 # Sweep managelidar::raw_to_processed()'s `workers` parameter to find a
 # good worker count for a given machine/dataset — the most direct evidence
 # toward the terabyte-scale processing time question this repo exists to
-# answer. See docs/worker-scaling-findings.md for the investigation so far
-# (settled: internal lasR threading is NOT worth it vs. more concurrent
-# file workers; half of cores is confirmed conservative on most machines;
-# settled: PC026's worker-count failures are a Windows commit-limit (RAM
-# + pagefile) exhaustion, not physical RAM or other users — logs showed
-# "Die Auslagerungsdatei ist zu klein" (pagefile too small) and
-# std::bad_alloc errors while free_ram_gb stayed flat at ~237/256GB, at
-# 50% of cores too (not just 75%/100% — see docs for the correction).
-# per-file logs are kept on disk (see sweep_workers() below) and each
-# worker count records free RAM/commit headroom/CPU load/other sessions
-# beforehand (get_resource_snapshot(), R/bench-harness.R). No worker
-# count in this sweep has been observed to reliably complete 100/100 on
-# PC026 — either the machine's pagefile needs growing (needs admin
-# rights the current user doesn't have) or reliable completion needs
-# retry-on-failure logic, which belongs in managelidar itself, not this
-# benchmarking repo).
+# answer. See docs/worker-scaling-findings.md for the full investigation;
+# settled so far: internal lasR threading is NOT worth it vs. more
+# concurrent file workers; half of cores is confirmed conservative on
+# most machines; PC026's worker-count failures were a Windows commit-limit
+# (RAM+pagefile) exhaustion issue, greatly improved by growing its
+# pagefile — workers=32 (50% of cores) is now reliably 100/100 on PC026,
+# 48/64 remain unreliable regardless of build. Per-file logs are kept on
+# disk (see sweep_workers() below, timestamped per run — see the comment
+# at log_dir below for why) and each worker count records free RAM/commit
+# headroom/CPU load/other sessions beforehand (get_resource_snapshot(),
+# R/bench-harness.R).
 #
 # Does NOT call set_fixed_thread_baseline() — worker count is the variable
 # under test, and raw_to_processed() already hardcodes ncores=1 internally
@@ -80,8 +75,21 @@ sweep_workers <- function(workers, files) {
   # its whole per-session temp directory when the session ends, which
   # would silently destroy these logs again the moment the R console
   # closes, same failure mode as the on.exit(unlink()) bug this replaced.
+  #
+  # Timestamped, not just w{workers}/: raw_to_processed() reads *every*
+  # processing_log_*.json already sitting in log_dir and rbinds them
+  # together internally (read_log_entries()) -- reusing the same bare
+  # w{workers}/ path run after run silently accumulated old logs there,
+  # and once their entry schemas drifted (different columns across
+  # sessions/managelidar versions), that internal rbind started failing
+  # with "numbers of columns of arguments do not match" before a single
+  # file was even dispatched (confirmed 2026-08-25: reproduced on PC026
+  # with 245GB free RAM/366GB free commit, i.e. not a resource issue;
+  # workers=1 against a fresh empty log_dir ran 100/100 clean). A fresh
+  # directory per run sidesteps it entirely.
   nodename <- unname(Sys.info()["nodename"])
-  log_dir <- fs::path("logs/workers_raw-to-processed", nodename, sprintf("w%d", workers))
+  log_dir <- fs::path("logs/workers_raw-to-processed", nodename, sprintf("w%d", workers),
+                       format(Sys.time(), "%Y%m%d_%H%M%S"))
   fs::dir_create(log_dir)
   message(sprintf("    per-file logs for workers=%d kept at: %s", workers, log_dir))
 

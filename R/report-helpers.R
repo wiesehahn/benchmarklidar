@@ -74,6 +74,22 @@ pivot_wide <- function(d, id_col, key_col, value_col) {
   out
 }
 
+# Row-binds data frames that don't all share the same columns (plain
+# rbind() errors with "numbers of columns of arguments do not match" the
+# moment one doesn't) -- e.g. PC026's workers_raw-to-processed.RDS carries
+# extra get_resource_snapshot() diagnostic columns (free_ram_gb_before,
+# free_commit_gb_before, ...) that no other machine's file has, added for
+# the investigation in docs/worker-scaling-findings.md. Missing columns
+# become NA for that machine's rows rather than blocking the whole report.
+rbind_fill <- function(dfs) {
+  all_cols <- unique(unlist(lapply(dfs, names)))
+  dfs <- lapply(dfs, function(d) {
+    for (col in setdiff(all_cols, names(d))) d[[col]] <- NA
+    d[all_cols]
+  })
+  do.call(rbind, dfs)
+}
+
 # Loads every result under data/benchmarks/ and splits them into the two
 # shapes the harness produces: $named (run_bench() — alternatives compared
 # by name) and $sweep (run_sweep() — one row per parameter value).
@@ -94,8 +110,8 @@ load_all_benchmarks <- function() {
   sweep <- loaded[vapply(loaded, is_sweep, logical(1))]
 
   list(
-    named = if (length(named) > 0) do.call(rbind, lapply(named, tag)) else NULL,
-    sweep = if (length(sweep) > 0) do.call(rbind, lapply(sweep, tag)) else NULL,
+    named = if (length(named) > 0) rbind_fill(lapply(named, tag)) else NULL,
+    sweep = if (length(sweep) > 0) rbind_fill(lapply(sweep, tag)) else NULL,
     meta  = loaded
   )
 }

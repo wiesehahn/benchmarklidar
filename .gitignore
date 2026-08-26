@@ -17,6 +17,10 @@ report/*_cache/
 # per-file benchmark diagnostic logs (regenerate on demand)
 logs/
 
+# scratch before/after snapshots for local compiler-flag comparisons
+# (see R/compare-lasr-build.R) -- not the tracked multi-machine results
+snapshots/
+
 # OS cruft
 Thumbs.db
 

@@ -164,16 +164,17 @@ benchmark_takeaways <- list(
     "LAStools is the fastest tool. (Not sure whether it can make use of more CPU)"
   ),
   `workers_raw-to-processed` = c(
-    "On the machines that completed all 100 files at every worker count
-     (LB-3D2026, pc069, PC166), using 100% of cores is consistently
-     faster than 50-75% — 12-33% faster than at 50%.",
-    "PC026 only completed all 100 files at 50% of cores; at 75% and
-     100% most files failed (13/100 and 16/100 completed, see the
-     footnotes on the table). Its fast times there are an artifact of
-     that failure, not a real speed advantage — this points to a
-     stability or resource-contention issue at very high concurrency on
-     that machine that needs investigating before running production
-     jobs with that many workers."
+    "More workers is generally faster, but 100% of cores risks running
+     out of RAM/commit headroom rather than actually finishing faster —
+     PC026 only reliably completes all 100 files at 50% of cores
+     (workers=32); 75-100% still fail on many files even after growing
+     its pagefile (see footnotes below and
+     docs/worker-scaling-findings.md). Reliable completion matters more
+     than raw speed: the default is to process with 50% of available cores.",
+    "Rebuilding lasR locally with more aggressive compiler flags (-O3,
+     plus -mavx2 where it proves stable) gave a real, repeatable 5-18%
+     speedup with no correctness cost on both machines tested — see
+     docs/compiler-flags-benchmark.md."
   )
 )
 

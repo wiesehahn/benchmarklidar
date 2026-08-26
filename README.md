@@ -163,6 +163,18 @@ its network read/write is measurably slower than the other machines'
 (e.g. ~2.4x slower writes than local, vs. a much smaller gap elsewhere) —
 a genuinely slower connection, not a one-off historical comparison.
 
+## Compiler flags experiment
+
+lasR ships with only R's default `-O2` (no `-O3`/`-march=native`/LTO),
+since CRAN builds must stay portable across arbitrary CPUs. Nothing stops
+rebuilding it locally with more aggressive flags on a single machine —
+see [`docs/compiler-flags-benchmark.md`](docs/compiler-flags-benchmark.md)
+for the full walkthrough (`data-prep/install_lasr_with_flags.R` to
+rebuild with verified flags, `R/compare-lasr-build.R` for a local
+before/after comparison). This is separate from the tracked
+multi-machine results above — a single-machine, in-place rebuild
+experiment, not a new comparison axis in the shared benchmark suite.
+
 ## Known limitations
 
 - `data-prep/fetch_sample_data.R` and `benchmarks/drives_local-vs-network.R`
