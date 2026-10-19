@@ -26,12 +26,12 @@ lasr_rw <- function() {
 
 pdal_rw <- function() {
   command <- paste("pdal translate", bench_file, fs::file_temp(ext = ".laz"))
-  system(command, wait = TRUE)
+  run_cli(command)
 }
 
 lastools_rw <- function() {
   command <- paste("las2las64.exe", "-i", bench_file, "-o", fs::file_temp(ext = ".laz"))
-  system(command, wait = TRUE)
+  run_cli(command)
 }
 
 
@@ -55,12 +55,12 @@ lasr_copc <- function() {
 
 pdal_copc <- function() {
   command <- paste("pdal translate", bench_file, fs::file_temp(ext = ".copc.laz"))
-  system(command, wait = TRUE)
+  run_cli(command)
 }
 
 lastools_copc <- function() {
   command <- paste("lascopcindex64.exe", "-i", bench_file, "-o", fs::file_temp(ext = ".copc.laz"))
-  system(command, wait = TRUE)
+  run_cli(command)
 }
 
 
@@ -102,10 +102,7 @@ pdal_normals <- function() {
   pipeline_file <- fs::file_temp(ext = ".json")
   jsonlite::write_json(pipeline, pipeline_file, auto_unbox = TRUE, pretty = TRUE)
 
-  system(
-    command = paste("pdal pipeline", pipeline_file),
-    wait = TRUE
-  )
+  run_cli(paste("pdal pipeline", pipeline_file))
 }
 
 
@@ -151,6 +148,15 @@ pdal_groundcsf <- function() {
       type = "readers.las",
       filename = bench_file
     ),
+    # filters.csf refuses to run if *some* points have ReturnNumber or
+    # NumberOfReturns of 0 (invalid per the LAS spec; 35 such points in the
+    # representative file) and aborts within ~2s, which used to be recorded
+    # as PDAL's ground timing. Drop them here -- lidR/lasR only warn and
+    # keep them, but 35 points out of millions doesn't affect the timing.
+    list(
+      type = "filters.expression",
+      expression = "ReturnNumber > 0 && NumberOfReturns > 0"
+    ),
     list(
       type = "filters.csf",
       smooth = FALSE,
@@ -170,10 +176,7 @@ pdal_groundcsf <- function() {
   pipeline_file <- fs::file_temp(ext = ".json")
   jsonlite::write_json(pipeline, pipeline_file, auto_unbox = TRUE, pretty = TRUE)
 
-  system(
-    command = paste("pdal pipeline", pipeline_file),
-    wait = TRUE
-  )
+  run_cli(paste("pdal pipeline", pipeline_file))
 }
 
 lasr_groundptd <- function() {
@@ -188,7 +191,7 @@ lasr_groundptd <- function() {
 
 lastools_ground <- function() {
   command <- paste("lasground_new64.exe", "-i", bench_file, "-o", fs::file_temp(ext = ".laz"), "-all_returns -step 10")
-  system(command, wait = TRUE)
+  run_cli(command)
 }
 
 

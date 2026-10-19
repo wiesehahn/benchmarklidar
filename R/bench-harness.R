@@ -161,12 +161,23 @@ run_bench <- function(rds_file, ..., fileinfo = NULL, filesetinfo = NULL,
 
   timing <- matrix(NA_real_, nrow = length(exprs), ncol = 3)
   colnames(timing) <- c("user", "system", "elapsed")
+  errors <- rep(NA_character_, length(exprs))
 
+  # A failing expression (e.g. an external tool exiting non-zero, see
+  # run_cli() in R/external-tools.R) is recorded as NA timing plus its
+  # error message rather than as however long it took to fail -- otherwise
+  # a tool that errors out in 2s looks like the fastest one -- and doesn't
+  # abort the remaining expressions.
   message(sprintf("  [running] %s (%d expressions)", rds_file, length(exprs)))
   for (i in seq_along(exprs)) {
     gc()
     message(sprintf("    %d/%d %s ...", i, length(exprs), nms[i]))
-    t <- system.time(exprs[[i]]())
+    t <- tryCatch(system.time(exprs[[i]]()), error = function(e) e)
+    if (inherits(t, "error")) {
+      errors[i] <- conditionMessage(t)
+      message("      FAILED: ", errors[i])
+      next
+    }
     message(sprintf("      done in %.1fs", t[["elapsed"]]))
     timing[i, ] <- unname(t[c("user.self", "sys.self", "elapsed")])
   }
@@ -174,6 +185,7 @@ run_bench <- function(rds_file, ..., fileinfo = NULL, filesetinfo = NULL,
   res <- data.frame(
     expression = nms,
     timing,
+    error = errors,
     stringsAsFactors = FALSE
   )
 
