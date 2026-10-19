@@ -28,6 +28,18 @@ run_all_benchmarks <- function(overwrite = FALSE) {
 
   results <- data.frame(script = scripts, status = NA_character_, seconds = NA_real_)
 
+  # set_fixed_thread_baseline() (R/lasr-options.R) sets lasR's *global*
+  # exec options and lidR's thread count, both of which outlive the script
+  # that called it -- and lasR's global options take precedence over the
+  # ncores= a later script passes to exec(). Running every script in one
+  # session therefore made e.g. parallel_strategies.R's lasr_internal run
+  # at concurrent_points(4) instead of concurrent_files(kernels), ~12x
+  # slower. Reset both after every script so each starts from defaults.
+  # lasR::unset_exec_option() alone does NOT clear ncores: set_exec_options()
+  # stores it via set_parallel_strategy(), whose reset is unexported
+  # (checked in lasR 0.21.1).
+  lidr_threads <- lidR::get_lidr_threads()
+
   for (i in seq_along(scripts)) {
     s <- scripts[i]
     message(sprintf("[%s] START %s", format(Sys.time(), "%H:%M:%S"), s))
@@ -39,6 +51,10 @@ run_all_benchmarks <- function(overwrite = FALSE) {
     }, error = function(e) {
       message("  ERROR: ", conditionMessage(e))
       "failed"
+    }, finally = {
+      lasR::unset_exec_option()
+      lasR:::unset_parallel_strategy()
+      lidR::set_lidr_threads(lidr_threads)
     })
 
     secs <- round(as.numeric(difftime(Sys.time(), t0, units = "secs")), 1)
