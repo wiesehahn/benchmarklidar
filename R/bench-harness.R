@@ -86,22 +86,39 @@ get_filesetinfo <- function(files) {
 # Version info for the tools actually under comparison. Recorded per-run
 # (not pinned via a lockfile) because the whole point of this repo is
 # comparing how these tools perform *as their versions change over time*.
-get_pkgversions <- function(pkgs = c("lidR", "lasR", "fs", "jsonlite")) {
+get_pkgversions <- function(pkgs = c("lidR", "lasR", "fs", "jsonlite",
+                                      "future", "future.apply", "mirai",
+                                      "managelidar")) {
   pkg_versions <- lapply(pkgs, function(p) {
     tryCatch(as.character(utils::packageVersion(p)), error = function(e) NA_character_)
   })
   names(pkg_versions) <- pkgs
 
+  # Commit SHA for packages installed from GitHub (e.g. managelidar via
+  # remotes::install_github(), which tracks HEAD -- the version number
+  # alone often doesn't change between commits). Only packages that have
+  # one are included.
+  remote_shas <- lapply(pkgs, function(p) {
+    sha <- suppressWarnings(utils::packageDescription(p, fields = "RemoteSha"))
+    if (is.na(sha)) NULL else sha
+  })
+  names(remote_shas) <- pkgs
+  remote_shas <- Filter(Negate(is.null), remote_shas)
+
+  # Drops the "-----" banner lines some tools (e.g. `pdal --version`) wrap
+  # their version line in, so the stored string is just the version text.
   get_cli_version <- function(command, args) {
     tryCatch({
       out <- system2(command, args, stdout = TRUE, stderr = TRUE)
-      paste(out, collapse = " ")
+      out <- trimws(out[!grepl("^\\s*-+\\s*$", out)])
+      paste(out[nzchar(out)], collapse = " ")
     }, error = function(e) NA_character_, warning = function(w) NA_character_)
   }
 
   list(
     r        = as.character(getRversion()),
     packages = pkg_versions,
+    remote_shas = remote_shas,
     pdal     = get_cli_version("pdal", "--version"),
     lastools = get_cli_version("las2las64", "-version"),
     # Which library folder lasR actually loaded from -- lets a saved
