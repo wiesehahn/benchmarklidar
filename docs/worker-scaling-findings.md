@@ -533,6 +533,42 @@ so it isn't in the RDS. The script now includes a native config at max workers.
   script does) is worth about 5%. This needs a threads option in managelidar
   to use in production.
 
+## PC026 after re-image: pagefile fix lost, 2026-11-30
+
+PC026 was re-imaged in November 2026, which reinstalled R (4.6.1, empty
+library), removed conda/PDAL and LAStools, and reset the pagefile to
+Windows-managed (`AutomaticManagedPagefile: True`, 38 GB allocated). Free
+commit at idle fell back to about 266–268 GB, from about 348–366 GB after
+IT's 2026-08 fix, so roughly the pre-fix level.
+
+Full sweep with lasR 0.22.0 (`333b014`), managelidar 0.1.8:
+
+| workers | 2026-10 (pagefile fixed, lasR 0.21) | 2026-11-30 (re-imaged, lasR 0.22) |
+|---|---|---|
+| 32 (50%) | 100/100, 668 s | **91/100**, 755 s |
+| 48 (75%) | 73/100, 488 s | **0/100**, 71 s |
+| 64 (100%) | 23/100, 286 s | 31/100, 883 s |
+
+Failures from the per-file logs and console:
+
+- **32 workers:** 3 × `Memory reallocation failed: Insufficient memory` in
+  `reader_las`, 2 × `std::bad_alloc`.
+- **48 workers:** every worker died at about 1% with `OpenBLAS error: Memory
+  allocation still failed after 10 retries`. OpenBLAS isn't R's BLAS (R's
+  `Rblas.dll` is stock); it's linked into the GDAL-based packages (lasR,
+  rlas, sf, terra) and only surfaces when an allocation fails.
+- **64 workers:** 9 × `Die Auslagerungsdatei ist zu klein` (pagefile too
+  small), plus DLL load failures for `lasR.dll`/`rlas.dll` and
+  `bad_alloc`. 2 files failed on region auto-detection (federal-state
+  boundary download), which is a network issue, not memory.
+
+**Conclusion:** the same commit-limit exhaustion as before the 2026-08 fix.
+The workers=32 run that was reliably 100/100 now loses 9 files. The
+pagefile needs to be enlarged again (same request to IT as in 2026-08)
+before PC026's worker sweep is comparable with earlier runs; re-run
+`benchmarks/workers_raw-to-processed.R` with `overwrite = TRUE` after.
+Logs: `logs/workers_raw-to-processed/PC026/w{32,48,64}/20261130_*`.
+
 ## Gotchas hit while benchmarking
 
 1. **mirai workers load the *installed* package, not any `devtools::load_all()`

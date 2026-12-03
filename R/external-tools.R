@@ -2,7 +2,8 @@
 # repo's dev setup — override both args for your own machine (see README).
 # conda_path defaults to the first existing of the system-wide install
 # (C:/miniconda3) and the per-user one Miniconda's installer picks for a
-# non-admin install (%LOCALAPPDATA%/miniconda3, e.g. on PC026).
+# non-admin install (%LOCALAPPDATA%/miniconda3), or a per-user Miniforge
+# (%LOCALAPPDATA%/miniforge3, PC026 since its 2026-11 re-image).
 configure_lidar_tools <- function(
     conda_path = find_conda_path(),
     lastools_path = "C:/LAStools/bin"
@@ -26,7 +27,8 @@ configure_lidar_tools <- function(
 
 find_conda_path <- function(candidates = c(
     "C:/miniconda3",
-    file.path(Sys.getenv("LOCALAPPDATA"), "miniconda3")
+    file.path(Sys.getenv("LOCALAPPDATA"), "miniconda3"),
+    file.path(Sys.getenv("LOCALAPPDATA"), "miniforge3")
 )) {
   found <- candidates[nzchar(candidates) & dir.exists(candidates)]
   if (length(found) == 0) candidates[[1]] else found[[1]]
