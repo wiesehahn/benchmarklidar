@@ -77,6 +77,10 @@ additional file-worker. A tentative `ncores = concurrent_points(2)` default
 was implemented, benchmarked, and then reverted. **Do not re-attempt an
 internal-threading default without new contradicting evidence.**
 
+> **2026-11-27:** this conclusion was re-checked with lasR 0.22's parallel LAZ
+> decoding and still holds. See
+> [Re-check with lasR 0.22](#re-check-with-lasr-022-pc069-2026-11-27).
+
 ## Full-queue sweep, all 4 machines (post-fix)
 
 `benchmarks/workers_raw-to-processed.R` run against the full 100-tile
@@ -458,6 +462,76 @@ to `logs/workers_raw-to-processed/PC026/archive_pre-2026-08-25/` rather
 than deleted (their timestamps are cited earlier in this document). The
 2026-08-25 sweep in the table above is the first one run against the
 fixed script.
+
+## Re-check with lasR 0.22, PC069, 2026-11-27
+
+lasR 0.22 decodes LAZ in parallel under `concurrent_points(n)`, about 3.5×
+faster than 0.21, but `raw_to_processed()` runs lasR with `ncores = 1`, so
+it only benefits when given more threads. Profiling one file, the
+whole `raw_to_processed()` pipeline at 4 threads took about 85 s, against about
+110 s at 1 thread. That raised the question of whether fewer workers with more
+threads each could now beat one thread per worker.
+
+**Script:** `diagnostics/workers-threads_raw-to-processed.R` (one-off, not in
+`run_all_benchmarks()`; results in `logs/`, not tracked). managelidar has no
+threads argument, so in the `wW_tT` configs the script starts its own W mirai
+workers. Each worker sets `lasR::set_exec_options(ncores = concurrent_points(T))`
+(the global option overrides the `ncores = 1` passed to `exec()`) and then calls
+`raw_to_processed(file, workers = 1)`. The `native_wW` configs call
+`raw_to_processed(files, workers = W)` exactly as in production.
+
+**Setup:** 100 files (4.49 GB), lasR 0.22.0 (`333b014`), managelidar 0.1.8.
+Each run started with 16–21 GB of RAM free.
+
+| config | workers × threads | seconds | files OK | files/hour |
+|---|---|---:|---:|---:|
+| **native_w12** | 12 × 1 | **2042** | 96/100 | **169** |
+| w6_t2 | 6 × 2 | 2536 | 100/100 | 142 |
+| w6_t1 | 6 × 1 | 2646 | 100/100 | 136 |
+| native_w6 | 6 × 1 | 2680 | 100/100 | 134 |
+| w4_t3 | 4 × 3 | 3027 | 100/100 | 119 |
+| w3_t4 | 3 × 4 | 3526 | 100/100 | 102 |
+| w12_t1 | 12 × 1 | (296) | 13/100 | crashed |
+| *native_w12, lasR 0.21.1 (earlier sweep)* | 12 × 1 | *2165* | *99/100* | *165* |
+
+native_w12 was run separately (`logs/workers-threads_raw-to-processed/PC069/native_w12/`),
+so it isn't in the RDS. The script now includes a native config at max workers.
+
+**Findings:**
+
+1. **The 2026-08 conclusion still holds: more workers beat more threads per
+   worker.** At the same 12-thread budget, 12×1 is about 20% faster than the
+   best mix (6×2), and throughput drops steadily as threads replace workers
+   (6×2 > 4×3 > 3×4). Parallel decoding saves only about 3 s per file because
+   the rest of the pipeline barely scales with threads.
+2. **Threads help only where workers are capped.** At 6 workers, 2 threads
+   instead of 1 gives about 4% (2536 s vs 2646 s). That's worth having on a
+   machine where RAM, not cores, limits the worker count (PC026 at 32 workers
+   on 64 cores). It isn't worth it where workers can use all cores.
+3. **Memory is the real limit at full worker count.** At 12 workers, 4 of 100
+   files failed with `std::bad_alloc` in `classify_with_ptd()`. These are the
+   largest tiles meeting at the same time, and the run continued. The 0.21.1
+   run lost 1 file under the same conditions, which is within the variation
+   in which large tiles happen to overlap.
+4. **The harness is unreliable near the memory limit.** w12_t1 (the same
+   12 × 1 as native_w12) lost all workers after 1–2 files each. managelidar's
+   own `map_las()` survives the same OOM errors. Use the harness only for
+   configs with clear memory headroom, and trust native runs at the limit.
+5. **Harness and native agree when there's headroom:** w6_t1 2646 s vs
+   native_w6 2680 s (1%).
+
+**Recommendation for thousands of files:**
+
+- Run `raw_to_processed(files, workers = <all logical cores>)` as a first
+  pass. This gives the highest throughput, at the cost of a few percent of
+  files failing with OOM.
+- Run the same call again on the same `out_dir`/`log_dir` with
+  `workers = <half of cores>`. `raw_to_processed()` skips files already in its
+  logs, so this pass retries only the failures, at lower memory pressure.
+- Where RAM caps the worker count below the core count, giving each worker 2
+  lasR threads (via the global `set_exec_options()` in each worker, as the
+  script does) is worth about 5%. This needs a threads option in managelidar
+  to use in production.
 
 ## Gotchas hit while benchmarking
 

@@ -48,7 +48,8 @@ R packages: `lidR`, `RCSF` (lidR's CSF ground-classification algorithm),
 `future.apply`, `mirai`, `gt`, `knitr` (for the report); `managelidar`
 only for the worker-scaling benchmark. `source("_setup.R")` installs any
 of these that are missing automatically — `lidR` and friends from CRAN,
-`lasR` from its r-universe repo, `managelidar` via
+`lasR` from its r-universe repo (and updated there if older than
+0.22.0, so all machines benchmark the same lasR), `managelidar` via
 `remotes::install_github("nwfva-b4/managelidar")` — via
 `check_environment()` in `R/check-environment.R`. External tools: PDAL
 and LAStools, installed separately (PDAL via

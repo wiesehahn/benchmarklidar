@@ -27,3 +27,6 @@ Thumbs.db
 # Claude Code session state
 .claude/
 .positai
+
+# lasR builds from GitHub refs (data-prep/install_lasr_github_ref.R)
+libs/

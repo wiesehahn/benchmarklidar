@@ -205,12 +205,15 @@ run_bench <- function(rds_file, ..., fileinfo = NULL, filesetinfo = NULL,
 # timed with Sys.time() and may return a named list of extra columns
 # (e.g. n_ok) to attach to that row. Default overwrite reads the same
 # "benchmarklidar.overwrite" option as run_bench() — see there.
+# `results_dir`: one-off investigations (diagnostics/) save elsewhere so
+# the report, which reads everything under data/benchmarks/, skips them.
 run_sweep <- function(rds_file, param_name, param_values, fun, ...,
                        fileset = NULL,
-                       overwrite = getOption("benchmarklidar.overwrite", FALSE)) {
+                       overwrite = getOption("benchmarklidar.overwrite", FALSE),
+                       results_dir = "data/benchmarks") {
   systeminfo <- get_systeminfo()
 
-  rds_folder <- fs::dir_create(fs::path("data/benchmarks", systeminfo$nodename))
+  rds_folder <- fs::dir_create(fs::path(results_dir, systeminfo$nodename))
   rds_path <- fs::path(rds_folder, rds_file)
   if (fs::file_exists(rds_path) && !overwrite) {
     message("  [cached] ", rds_file)
