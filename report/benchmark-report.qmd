@@ -34,7 +34,8 @@ benchmark_titles <- c(
   `lidr-lasr_ground-intensity` = "Ground Classification + Intensity Normalization",
   parallel_strategies = "Parallelization Strategies",
   `drives_local-vs-network` = "Local vs. Network Drive",
-  `workers_raw-to-processed` = "Worker-Count Scaling"
+  `workers_raw-to-processed` = "Worker-Count Scaling",
+  `lasr_read-threads` = "lasR Read Thread Scaling"
 )
 
 display_title <- function(b) {
@@ -110,7 +111,12 @@ benchmark_context <- c(
     parallel workers (50%, 75%, and 100% of the machine's logical
     cores). The most direct evidence toward the real question this
     project exists to answer: how many workers to actually use in
-    production."
+    production.",
+  `lasr_read-threads` = "Reads a single sample file into memory with
+    lasR, once per thread count (1, 2, 4, ... up to all logical cores).
+    Since lasR 0.22, a single LAZ file is decompressed on several threads
+    at once; before, one file always used one thread. Shows how much that
+    speeds up reading, and where adding threads stops helping."
 )
 
 # Hand-written interpretation of each benchmark's results — not derived
@@ -411,6 +417,9 @@ if (!is.null(results$sweep)) {
     if (b %in% names(benchmark_context)) cat(benchmark_context[[b]], "\n\n")
 
     d <- results$sweep[results$sweep$benchmark == b, ]
+    # results$sweep unions the columns of every sweep, so drop the ones
+    # this sweep doesn't have (all NA) before picking its parameter column.
+    d <- d[, colSums(!is.na(d)) > 0 | names(d) == "seconds", drop = FALSE]
     param <- setdiff(names(d), c("seconds", "nodename", "benchmark", "n_ok", "n_total"))[1]
     has_success_info <- all(c("n_ok", "n_total") %in% names(d))
     d <- d[, c("nodename", param, "seconds", if (has_success_info) c("n_ok", "n_total"))]

@@ -10,7 +10,11 @@
 # particular, since network/drive speed can drift over time (see PC166's
 # numbers vs. the other machines in the machine table in README.md for a
 # real example of a genuinely slower connection).
-run_all_benchmarks <- function(overwrite = FALSE) {
+#
+# `exclude`: scripts to skip, e.g. the hours-long worker sweep when only
+# the other results need refreshing:
+#   run_all_benchmarks(TRUE, exclude = "benchmarks/workers_raw-to-processed.R")
+run_all_benchmarks <- function(overwrite = FALSE, exclude = character(0)) {
   source("_setup.R")
 
   old_opt <- getOption("benchmarklidar.overwrite")
@@ -20,11 +24,13 @@ run_all_benchmarks <- function(overwrite = FALSE) {
   scripts <- c(
     "benchmarks/tools_comparison.R",
     "benchmarks/lasr_stages.R",
+    "benchmarks/lasr_read-threads.R",
     "benchmarks/lidr-lasr_ground-intensity.R",
     "benchmarks/drives_local-vs-network.R",
     "benchmarks/parallel_strategies.R",
     "benchmarks/workers_raw-to-processed.R"
   )
+  scripts <- setdiff(scripts, exclude)
 
   results <- data.frame(script = scripts, status = NA_character_, seconds = NA_real_)
 

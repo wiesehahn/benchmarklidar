@@ -15,6 +15,9 @@ time and across machines.
 - **lasR internal pipeline stages** (`benchmarks/lasr_stages.R`) — read,
   write (LAS/LAZ/COPC), triangulate, rasterize, DTM/DSM, normalize, ground/
   noise classifiers, etc.
+- **lasR read thread scaling** (`benchmarks/lasr_read-threads.R`) — read
+  time of one LAZ file at 1, 2, 4, … threads, measuring lasR 0.22's
+  parallel LAZ decoding under `concurrent_points()`.
 - **lidR vs lasR, ground + intensity pipeline** (`benchmarks/lidr-lasr_ground-intensity.R`).
 - **Local vs. network drive I/O** (`benchmarks/drives_local-vs-network.R`).
 - **Parallelization strategies** (`benchmarks/parallel_strategies.R`) —
