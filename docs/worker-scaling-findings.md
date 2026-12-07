@@ -569,6 +569,78 @@ before PC026's worker sweep is comparable with earlier runs; re-run
 `benchmarks/workers_raw-to-processed.R` with `overwrite = TRUE` after.
 Logs: `logs/workers_raw-to-processed/PC026/w{32,48,64}/20261130_*`.
 
+> **2026-12-07:** the pagefile has been enlarged and the sweep re-run, see
+> the next section.
+
+## PC026 with pagefile enlarged again, 2026-12-07
+
+The pagefile is fixed-size again (`AutomaticManagedPagefile: False`,
+`C:\pagefile.sys` 128 GB allocated, 256 GB maximum; a `D:\pagefile.sys`
+setting of 256–512 GB exists but no file is allocated there). Commit limit
+is 384 GB, and free commit at idle is 353–355 GB, the same level as after
+the 2026-08 fix. The machine was last booted 2026-12-03.
+
+Full suite re-run with `run_all_benchmarks(overwrite = TRUE)`: lasR 0.22.0
+(`333b014`), managelidar 0.1.8, R 4.6.1, no other sessions, 1–3% CPU load
+before each run.
+
+| workers | 2026-08-26 (pagefile fixed, lasR 0.21) | 2026-10-19 (pagefile fixed, lasR 0.21) | 2026-11-30 (re-imaged, pagefile reset, lasR 0.22) | 2026-12-07 (pagefile fixed, lasR 0.22) |
+|---|---|---|---|---|
+| 32 (50%) | 100/100, 762 s | 100/100, 668 s | 91/100, 755 s | **99/100, 721 s** |
+| 48 (75%) | 85/100, 576 s | 73/100, 488 s | 0/100, 71 s | **29/100, 325 s** |
+| 64 (100%) | 13/100, 258 s | 23/100, 286 s | 31/100, 883 s | **8/100, 325 s** |
+| free commit before | 364–367 GB | 348–350 GB | 266–268 GB | 353–355 GB |
+
+Failures from the per-file logs:
+
+- **32 workers:** 1 × `std::bad_alloc`.
+- **48 workers:** 46 × `Memory reallocation failed: Insufficient memory`
+  (45 in `reader_las`, 1 in `add_attribute`), 14 × `std::bad_alloc`, and
+  7 × region auto-detection (federal-state boundary download failed).
+- **64 workers:** 49 × `Memory reallocation failed` in `reader_las`,
+  18 × `std::bad_alloc`, 8 × DLL load failures for `rlas.dll`/`lasR.dll`
+  with `Die Auslagerungsdatei ist zu klein`, and 4 × region
+  auto-detection. The console also showed `OpenBLAS error: Memory
+  allocation still failed after 10 retries` and `Mingw-w64 runtime
+  failure: VirtualProtect failed with code 0x5af` (0x5AF is Windows error
+  1455, the paging file is too small).
+
+**Findings:**
+
+1. **The pagefile fix restores workers=32:** 99/100 against 91/100 a week
+   earlier with the same software. It isn't the clean 100/100 of the two
+   lasR 0.21 runs; one file still fails with `std::bad_alloc`. A single
+   run can't tell whether that is lasR 0.22 or the variation in which
+   large tiles overlap.
+2. **48 and 64 workers are worse than in October despite the same commit
+   headroom:** 29/100 and 8/100 against 73/100 and 23/100. Every memory
+   failure is still a commit-limit failure (error 1455), so 384 GB of
+   commit is not enough for 48 or more workers. The software changed
+   between the two runs (lasR 0.21 → 0.22, R reinstalled as 4.6.1, new
+   package library); this run doesn't separate those.
+3. **The 48 and 64 timings are not usable.** Both ended after 325.46 s and
+   325.49 s. Two runs that differ by 21 completed files finishing within
+   0.03 s of each other points to a timeout, not processing time. Where
+   that timeout comes from was not investigated.
+4. **Region auto-detection fails under memory pressure too:** 11 files
+   across the 48 and 64 runs, none at 32. The boundary download is the
+   only step of the sweep that needs the network during processing.
+
+**Network:** the sweep reads its input from a local `tempdir()` copy and
+writes its output to a local temp directory, so the connection to `Y:`
+only carries the per-file JSON logs. PC026's drive benchmark
+(`drives_local-vs-network.RDS`, one 39 MB file, one run each) had a
+network-write penalty over local of 0.41–0.50 s in every run from
+2026-08-18 to 2026-10-19 (2.35–2.39 s against 1.87–1.94 s), and 0.11 s on
+2026-11-30 and 0.17 s on 2026-12-07. The adapter (Intel X710) links at
+10 Gbps today; earlier link speeds weren't recorded.
+
+**Conclusion:** unchanged. On PC026, use `workers = 32` and re-run the
+same call afterwards to pick up the occasional failed file; 48 and 64
+workers stay unusable with a 384 GB commit limit.
+Logs: `logs/workers_raw-to-processed/PC026/w{32,48,64}/20261207_*`,
+console output in `logs/run_all_PC026_20261207.log`.
+
 ## Gotchas hit while benchmarking
 
 1. **mirai workers load the *installed* package, not any `devtools::load_all()`

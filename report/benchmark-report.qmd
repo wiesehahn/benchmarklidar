@@ -21,6 +21,31 @@ library(gt)
 
 results <- load_all_benchmarks()
 
+# Machines left out of the report. Their results stay in data/benchmarks/
+# and still load via load_all_benchmarks(); they're only hidden here.
+# PC166: old results (2026-08, lasR 0.21, no PDAL/LAStools), not re-run.
+excluded_machines <- c("PC166")
+if (!is.null(results$named)) results$named <- results$named[!results$named$nodename %in% excluded_machines, ]
+if (!is.null(results$sweep)) results$sweep <- results$sweep[!results$sweep$nodename %in% excluded_machines, ]
+results$meta <- Filter(function(m) !m$nodename %in% excluded_machines, results$meta)
+
+# A sweep run that completed at least this share of its files still counts
+# when ranking the fastest run: re-processing the few failed files would
+# not change which run is fastest. Runs below it lost so many files that
+# their time says nothing about throughput.
+min_complete_share <- 0.95
+
+# Averages within this share of the fastest one count as equally fast when
+# marking the fastest method/machine (single runs, so a few percent is
+# noise).
+tie_tolerance <- 0.05
+
+# Benchmarks whose rows are competing methods for the same task, so that
+# "fastest method" is a meaningful question. Not lasr_stages (different
+# stages) or drives_local-vs-network (read vs. write).
+method_comparisons <- c("tools_rw", "tools_copc", "tools_normals", "tools_ground",
+                        "lidr-lasr_ground-intensity", "parallel_strategies")
+
 # What each benchmark tests and why, keyed by its .RDS basename (see
 # benchmarks/*.R for the code these describe). Shown above each table below.
 # Human-readable title for each benchmark, shown as its section heading
@@ -125,8 +150,8 @@ benchmark_context <- c(
 # table(s).
 benchmark_takeaways <- list(
   `drives_local-vs-network` = c(
-    "Local storage is faster than network on every machine tested.",
-    "PC166's network connection is much slower than the others.",
+    "Writing to the network drive is slower than writing locally on
+     every machine tested; reading is about the same.",
     "This only tested one file at a time — the network penalty could
      matter more once several files are read/written in parallel and
      share the same bandwidth.",
@@ -143,8 +168,8 @@ benchmark_takeaways <- list(
     "LB-3D2026 is the fastest machine."
   ),
   parallel_strategies = c(
-    "mirai is the fastest parallelization strategy when no buffer
-     reading is needed (see the lasr_internal caveat above).",
+    "mirai and lasR's own internal file concurrency are equally fast
+     (within 2% on average); future.apply is clearly slower.",
     "PC026 is the fastest machine, using half of its many cores."
   ),
   tools_copc = c(
@@ -169,14 +194,23 @@ benchmark_takeaways <- list(
   tools_rw = c(
     "LAStools is the fastest tool. (Not sure whether it can make use of more CPU)"
   ),
+  `lasr_read-threads` = c(
+    "Reading gets about 3-4x faster up to 4-8 threads and then stops
+     improving: on PC026, 16, 32 and 64 threads are no faster than 8."
+  ),
   `workers_raw-to-processed` = c(
-    "More workers is generally faster, but 100% of cores risks running
-     out of RAM/commit headroom rather than actually finishing faster —
-     PC026 only reliably completes all 100 files at 50% of cores
-     (workers=32); 75-100% still fail on many files even after growing
-     its pagefile (see footnotes below and
+    "PC026 at 50% of its cores (workers=32) is the fastest run overall.
+     It completed 99/100 files in the latest run (2026-12-07, lasR 0.22),
+     with its pagefile enlarged again after the re-image; re-processing
+     the one failed file would not change that.",
+    "More workers is faster on pc069, but makes no measurable difference
+     on LB-3D2026, and 100% of cores risks running out of RAM/commit
+     headroom rather than actually finishing faster: pc069 loses a file
+     at 100%, and PC026 fails on most files at 75-100%, so those times
+     are not comparable (see footnotes below and
      docs/worker-scaling-findings.md). Reliable completion matters more
-     than raw speed: the default is to process with 50% of available cores.",
+     than raw speed: the default is to process with 50% of available
+     cores.",
     "Rebuilding lasR locally with more aggressive compiler flags (-O3,
      plus -mavx2 where it proves stable) gave a real, repeatable 5-18%
      speedup with no correctness cost on both machines tested — see
@@ -192,29 +226,8 @@ print_takeaways <- function(b) {
   cat("\n\n:::\n\n")
 }
 
-# Bolds+shades the fastest machine's cell in each row of a wide (id x
-# machine) gt table. Kept separate from pivot_wide() (R/report-helpers.R)
-# since it's gt-specific styling, not data reshaping.
-highlight_fastest <- function(tbl, wide, machines) {
-  row_min <- apply(wide[machines], 1, function(x) {
-    if (all(is.na(x))) NA_real_ else min(x, na.rm = TRUE)
-  })
-  for (m in machines) {
-    fastest_rows <- which(!is.na(wide[[m]]) & wide[[m]] == row_min)
-    if (length(fastest_rows) > 0) {
-      tbl <- tbl |> tab_style(
-        style = list(cell_text(weight = "bold"), cell_fill(color = "#e8f4ea")),
-        locations = cells_body(columns = tidyselect::all_of(m), rows = fastest_rows)
-      )
-    }
-  }
-  tbl
-}
-
 # Bolds+shades the single fastest cell across the whole wide (id x
-# machine) table, on top of any per-row highlight_fastest() styling —
-# a distinct color so "fastest overall" reads differently from
-# "fastest machine in this row".
+# machine) table.
 highlight_overall_fastest <- function(tbl, wide, machines) {
   mat <- as.matrix(wide[machines])
   if (all(is.na(mat))) return(tbl)
@@ -233,6 +246,49 @@ highlight_overall_fastest <- function(tbl, wide, machines) {
     }
   }
   tbl
+}
+
+# Style shared by the "fastest method" and "fastest machine" markers.
+fastest_outline <- function() {
+  list(
+    cell_text(weight = "bold"),
+    cell_borders(sides = "all", color = "#1f6f3a", weight = px(2))
+  )
+}
+
+# Outlines the method-column cell of the fastest method: the row with the
+# lowest time averaged across machines. Machines where a method wasn't
+# measured (NA) are left out of that method's average rather than counted
+# as zero; a method measured nowhere is never marked. Every method within
+# tie_tolerance of the fastest average is marked too, so two methods that
+# differ by less than run-to-run noise both count as fastest.
+highlight_fastest_method <- function(tbl, wide, machines, method_col = "expression") {
+  row_mean <- rowMeans(as.matrix(wide[machines]), na.rm = TRUE)
+  if (all(is.nan(row_mean))) return(tbl)
+  fastest_rows <- which(!is.nan(row_mean) & row_mean <= min(row_mean, na.rm = TRUE) * (1 + tie_tolerance))
+  tbl |> tab_style(
+    style = fastest_outline(),
+    locations = cells_body(columns = tidyselect::all_of(method_col), rows = fastest_rows)
+  )
+}
+
+# Outlines the column header of the fastest machine: the one with the
+# lowest time averaged over the table's rows. Only rows measured on every
+# machine go into the average, so a machine isn't favored for lacking a
+# slow method (e.g. no PDAL); if no row is complete, each machine is
+# averaged over the rows it has. Machines within tie_tolerance of the
+# fastest are marked too.
+highlight_fastest_machine <- function(tbl, wide, machines) {
+  mat <- as.matrix(wide[machines])
+  complete <- stats::complete.cases(mat)
+  if (any(complete)) mat <- mat[complete, , drop = FALSE]
+  col_mean <- colMeans(mat, na.rm = TRUE)
+  if (all(is.nan(col_mean))) return(tbl)
+  fastest <- machines[!is.nan(col_mean) & col_mean <= min(col_mean, na.rm = TRUE) * (1 + tie_tolerance)]
+  tbl |> tab_style(
+    style = fastest_outline(),
+    locations = cells_column_labels(columns = tidyselect::all_of(fastest))
+  )
 }
 
 # Named vector of file count per machine for a benchmark that ran against
@@ -389,14 +445,18 @@ if (!is.null(results$named)) {
       )
     }
 
-    # Skip fastest-machine highlighting on the average-time-per-file
-    # table (parallel_strategies) to keep it simpler — only single-file
-    # tables get the per-row fastest-machine marker.
-    if (is.null(nfiles) && length(machines) > 1) {
-      tbl <- tbl |>
-        tab_source_note("bold = fastest machine for that method") |>
-        highlight_fastest(display, machines)
+    # Fastest machine is marked once, on its column header, rather than
+    # per row; fastest method on its method cell.
+    notes <- character(0)
+    if (length(machines) > 1) {
+      tbl <- tbl |> highlight_fastest_machine(display, machines)
+      notes <- c(notes, "outlined machine = fastest on average over the rows measured on every machine")
     }
+    if (b %in% method_comparisons) {
+      tbl <- tbl |> highlight_fastest_method(display, machines)
+      notes <- c(notes, "outlined method = fastest on average over the machines it was measured on (within 5% counts as equal)")
+    }
+    if (length(notes) > 0) tbl <- tbl |> tab_source_note(paste(notes, collapse = "; "))
 
     print(tbl)
     cat("\n\n")
@@ -482,6 +542,8 @@ if (!is.null(results$sweep)) {
     # deceptively fast — exclude those cells from "fastest" ranking (a
     # separate copy, so the real number still prints) and footnote them
     # on the table itself so the reader isn't misled by the raw time.
+    # Runs that lost only a few files (min_complete_share, above) are
+    # footnoted too but stay in the ranking.
     ranking_display <- display
     if (has_success_info) {
       incomplete <- d[!is.na(d$n_ok) & !is.na(d$n_total) & d$n_ok < d$n_total, ]
@@ -489,24 +551,22 @@ if (!is.null(results$sweep)) {
         row_idx <- which(display[[param]] == incomplete[[param]][i])
         m <- incomplete$nodename[i]
         if (length(row_idx) == 1 && m %in% names(ranking_display)) {
-          ranking_display[row_idx, m] <- NA_real_
+          nearly_complete <- incomplete$n_ok[i] / incomplete$n_total[i] >= min_complete_share
+          if (!nearly_complete) ranking_display[row_idx, m] <- NA_real_
           tbl <- tbl |> tab_footnote(
-            footnote = sprintf("only %d/%d files completed successfully — time not comparable",
-                                incomplete$n_ok[i], incomplete$n_total[i]),
+            footnote = sprintf(
+              if (nearly_complete) "%d/%d files completed successfully; time does not include re-processing the rest"
+              else "only %d/%d files completed successfully — time not comparable",
+              incomplete$n_ok[i], incomplete$n_total[i]),
             locations = cells_body(columns = tidyselect::all_of(m), rows = row_idx)
           )
         }
       }
     }
 
-    # Skip per-row (green) highlighting on the average-time-per-file
-    # table to keep it simpler — the single fastest-overall (gold)
-    # marker is enough there.
+    # No per-row fastest-machine marking — the single fastest-overall
+    # (gold) cell is the marker for sweeps.
     notes <- character(0)
-    if (is.null(nfiles) && length(machines) > 1) {
-      tbl <- tbl |> highlight_fastest(ranking_display, machines)
-      notes <- c(notes, "green = fastest machine for that parameter value")
-    }
     tbl <- tbl |> highlight_overall_fastest(ranking_display, machines)
     notes <- c(notes, "gold = fastest overall")
     tbl <- tbl |> tab_source_note(paste(notes, collapse = "; "))
